@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>QR在庫登録</title>
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; padding: 20px 16px; font: 17px/1.6 system-ui, "Hiragino Sans", "Noto Sans JP", sans-serif; color: #1c2430; background: #f3f5f7; }
+  main { max-width: 480px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  button { font: inherit; font-weight: 700; width: 100%; min-height: 60px; border: 0; border-radius: 10px; background: #17603a; color: #fff; }
+  button.sub { background: transparent; color: #17603a; border: 2px solid #17603a; margin-top: 12px; }
+  button:disabled { opacity: .5; }
+  form { background: #fff; border-radius: 12px; padding: 16px; }
+  .item { font-size: 20px; font-weight: 700; overflow-wrap: anywhere; }
+  .code { color: #526070; margin-bottom: 16px; overflow-wrap: anywhere; }
+  fieldset { border: 0; padding: 0; margin: 0 0 16px; display: flex; gap: 8px; }
+  legend, .label { display: block; font-weight: 700; margin-bottom: 6px; }
+  fieldset label { flex: 1; }
+  fieldset input { position: absolute; opacity: 0; }
+  fieldset span { display: block; text-align: center; padding: 14px 0; border: 2px solid #c3ccd5; border-radius: 10px; font-weight: 700; }
+  fieldset input:checked + span { border-color: #17603a; background: #e3f2e9; color: #17603a; }
+  fieldset input:focus-visible + span { outline: 3px solid #2b7de0; }
+  input[type=text], input[type=number] { font: inherit; font-size: 20px; width: 100%; padding: 12px; border: 2px solid #c3ccd5; border-radius: 10px; margin-bottom: 16px; }
+  #msg { margin: 0 0 16px; padding: 12px 14px; border-radius: 10px; background: #e4e9ee; }
+  #msg.ok { background: #d6efdf; color: #0f4527; }
+  #msg.ng { background: #fbdedb; color: #7c1a12; }
+</style>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+</head>
+<body>
+<main>
+  <h1>QR在庫登録</h1>
+  <p id="msg" role="status">準備中…</p>
+  <button id="scan" hidden>QRコードを読み取る</button>
+
+  <form id="form" hidden>
+    <div class="item" id="name"></div>
+    <div class="code" id="code"></div>
+    <fieldset>
+      <legend>区分</legend>
+      <label><input type="radio" name="type" value="入庫" required><span>入庫</span></label>
+      <label><input type="radio" name="type" value="出庫"><span>出庫</span></label>
+      <label><input type="radio" name="type" value="棚卸"><span>棚卸</span></label>
+    </fieldset>
+    <label class="label" for="qty">数量</label>
+    <input id="qty" type="number" inputmode="numeric" min="0" step="1" required>
+    <label class="label" for="lot">ロット番号(任意)</label>
+    <input id="lot" type="text" maxlength="100" autocomplete="off">
+    <button id="save">登録する</button>
+    <button id="cancel" type="button" class="sub">やめる</button>
+  </form>
+</main>
+
+<script>
+// ===== 設定 =====
+const LIFF_ID = '2013367603';
+const API_URL = 'https://script.google.com/macros/s/AKfycbxwQBoWEKCqlxPwiOWt6ce2q0CeclWfAIgc5Ghzf3Oo5TspT2NI7fYAs49gn8I2pvwE6Q/exec'; 
+// https://script.google.com/macros/s/…/exec
+
+const $ = id => document.getElementById(id);
+let current = null; // { code, requestId }
+
+function show(text, kind) {
+  $('msg').textContent = text;
+  $('msg').className = kind || '';
+  $('msg').hidden = !text;
+}
+
+function showScan() {
+  current = null;
+  $('form').hidden = true;
+  $('scan').hidden = false;
+}
+
+async function api(data) {
+  let res;
+  try {
+    // Content-Typeを指定しない(text/plainのまま送る)。JSON指定にするとGASではCORSエラーになる
+    res = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ ...data, idToken: liff.getIDToken() }) });
+    res = await res.json();
+  } catch (e) {
+    throw new Error('通信できませんでした。電波を確認して、もう一度押してください');
+  }
+  if (!res.ok) throw new Error(res.error);
+  return res;
+}
+
+// QRの中身: 「製品コード」/「製品コード|ロット番号」/「…?code=製品コード&lot=ロット番号」のURL
+function parseQr(text) {
+  text = String(text || '').trim();
+  if (/^https?:\/\//i.test(text)) {
+    const p = new URL(text).searchParams;
+    return { code: p.get('code') || '', lot: p.get('lot') || '' };
+  }
+  const [code, lot = ''] = text.split('|');
+  return { code: code.trim(), lot: lot.trim() };
+}
+
+async function openItem(qr) {
+  if (!qr.code) throw new Error('このQRコードには製品コードが入っていません');
+  show('製品を確認しています…');
+  const item = await api({ action: 'lookup', code: qr.code });
+  current = { code: item.code, requestId: Date.now() + '-' + Math.random().toString(36).slice(2, 12) };
+  $('form').reset();
+  $('name').textContent = item.name || item.code;
+  $('code').textContent = '製品コード: ' + item.code;
+  $('lot').value = qr.lot;
+  $('scan').hidden = true;
+  $('form').hidden = false;
+  show('');
+}
+
+$('scan').onclick = async () => {
+  $('scan').disabled = true;
+  try {
+    if (!liff.isApiAvailable('scanCodeV2')) throw new Error('この端末では読み取れません。スマホのLINEから開いてください');
+    let r;
+    try { r = await liff.scanCodeV2(); }
+    catch (e) { show('読み取りを中止しました'); return; }
+    if (!r || !r.value) { show('読み取りを中止しました'); return; }
+    await openItem(parseQr(r.value));
+  } catch (e) {
+    show(e.message, 'ng');
+  } finally {
+    $('scan').disabled = false;
+  }
+};
+
+$('form').onsubmit = async ev => {
+  ev.preventDefault();
+  if (!current) return;
+  const type = new FormData($('form')).get('type');
+  const qty = $('qty').value;
+  $('save').disabled = $('cancel').disabled = true;
+  show('登録しています…');
+  try {
+    // 失敗後に押し直しても requestId は同じなので二重登録にならない
+    await api({ action: 'register', ...current, type, qty, lot: $('lot').value });
+    const label = $('name').textContent;
+    showScan();
+    show(`登録しました: ${label} ${type} ${qty}`, 'ok');
+  } catch (e) {
+    show(e.message, 'ng');
+  } finally {
+    $('save').disabled = $('cancel').disabled = false;
+  }
+};
+
+$('cancel').onclick = () => { showScan(); show('登録せずに戻りました'); };
+
+(async () => {
+  try {
+    await liff.init({ liffId: LIFF_ID });
+    if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); return; }
+  } catch (e) {
+    show('LINEに接続できませんでした: ' + e.message, 'ng');
+    return;
+  }
+  showScan();
+  show('ボタンを押して、QRコードを写してください');
+  // https://liff.line.me/LIFF_ID?code=… のQRから直接開いた場合
+  const p = new URLSearchParams(location.search);
+  if (p.get('code')) {
+    try { await openItem({ code: p.get('code'), lot: p.get('lot') || '' }); }
+    catch (e) { show(e.message, 'ng'); }
+  }
+})();
+</script>
+</body>
+</html>
